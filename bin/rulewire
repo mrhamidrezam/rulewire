@@ -1,0 +1,264 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+$autoloadCandidates = [
+    __DIR__ . '/../vendor/autoload.php',
+    __DIR__ . '/../src/autoload.php',
+];
+
+foreach ($autoloadCandidates as $file) {
+    if (is_file($file)) {
+        require_once $file;
+        break;
+    }
+}
+
+use RuleWire\Exceptions\RuleWireException;
+use RuleWire\Policy\RuleSet;
+use RuleWire\RuleWire;
+
+const RULEWIRE_VERSION = '0.1.0';
+
+function printHelp(): void
+{
+    echo <<<HELP
+RuleWire CLI v0.1.0 - Zero-dependency Safe Expression & Policy Engine for PHP 8.4+
+
+Usage:
+  rulewire eval "<expr>" [--context='{"k":v}' | --context-file=<file.json>] [--json]
+  rulewire trace "<expr>" [--context='{"k":v}' | --context-file=<file.json>]
+  rulewire check "<expr>" [--json]
+  rulewire vars "<expr>" [--json]
+  rulewire mermaid "<expr>" [--context='{"k":v}' | --context-file=<file.json>]
+  rulewire dot "<expr>"
+  rulewire run <policy.json> [--context='{"k":v}' | --context-file=<file.json>] [--trace] [--json]
+  rulewire --version | --help
+
+Examples:
+  php bin/rulewire eval "user.tier == 'pro' && amount >= 500" --context='{"user":{"tier":"pro"},"amount":750}'
+  php bin/rulewire trace "plan == 'pro' && (seats > 5 || discount_code != null)" --context='{"plan":"pro","seats":2}'
+  php bin/rulewire run examples/policy.json --context='{"actor":{"role":"editor","suspended":false},"resource":{"locked":false}}'
+
+HELP;
+}
+
+/**
+ * @param list<string> $argv
+ * @return array{command: ?string, args: list<string>, context: array<string, mixed>, hasContext: bool, trace: bool, json: bool}
+ */
+function parseCliArgs(array $argv): array
+{
+    $command = null;
+    $args = [];
+    $context = [];
+    $hasContext = false;
+    $trace = false;
+    $json = false;
+
+    for ($i = 1, $n = count($argv); $i < $n; $i++) {
+        $arg = $argv[$i];
+
+        if ($arg === '--version' || $arg === '-v') {
+            echo 'RuleWire v' . RULEWIRE_VERSION . ' (PHP ' . PHP_VERSION . ")\n";
+            exit(0);
+        }
+
+        if ($arg === '--help' || $arg === '-h') {
+            printHelp();
+            exit(0);
+        }
+
+        if ($arg === '--trace') {
+            $trace = true;
+            continue;
+        }
+
+        if ($arg === '--json') {
+            $json = true;
+            continue;
+        }
+
+        if (str_starts_with($arg, '--context=')) {
+            $raw = substr($arg, 10);
+            $decoded = json_decode($raw, true);
+            if (!is_array($decoded)) {
+                fwrite(STDERR, "Error: Invalid JSON supplied to --context.\n");
+                exit(2);
+            }
+            $context = $decoded;
+            $hasContext = true;
+            continue;
+        }
+
+        if ($arg === '--context' && isset($argv[$i + 1])) {
+            $raw = $argv[++$i];
+            $decoded = json_decode($raw, true);
+            if (!is_array($decoded)) {
+                fwrite(STDERR, "Error: Invalid JSON supplied to --context.\n");
+                exit(2);
+            }
+            $context = $decoded;
+            $hasContext = true;
+            continue;
+        }
+
+        if (str_starts_with($arg, '--context-file=')) {
+            $path = substr($arg, 15);
+            if (!is_file($path)) {
+                fwrite(STDERR, sprintf("Error: Context file not found: %s\n", $path));
+                exit(2);
+            }
+            $decoded = json_decode((string) file_get_contents($path), true);
+            if (!is_array($decoded)) {
+                fwrite(STDERR, "Error: Invalid JSON in --context-file.\n");
+                exit(2);
+            }
+            $context = $decoded;
+            $hasContext = true;
+            continue;
+        }
+
+        if ($command === null) {
+            $command = $arg;
+        } else {
+            $args[] = $arg;
+        }
+    }
+
+    return [
+        'command' => $command,
+        'args' => $args,
+        'context' => $context,
+        'hasContext' => $hasContext,
+        'trace' => $trace,
+        'json' => $json,
+    ];
+}
+
+$cli = parseCliArgs($argv);
+$cmd = $cli['command'];
+
+if ($cmd === null) {
+    printHelp();
+    exit(0);
+}
+
+$engine = RuleWire::create();
+
+try {
+    match ($cmd) {
+        'eval' => (static function () use ($cli, $engine): void {
+            $expr = $cli['args'][0] ?? throw new InvalidArgumentException('Missing expression argument.');
+            $compiled = $engine->validate($expr);
+            $result = $compiled->evaluateWithTrace($cli['context']);
+            if ($cli['json']) {
+                echo json_encode([
+                    'expression' => $expr,
+                    'value' => $result->value,
+                    'passed' => $result->passed,
+                    'durationMicros' => $result->durationMicros,
+                ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n";
+            } else {
+                $rendered = is_scalar($result->value) || is_null($result->value)
+                    ? var_export($result->value, true)
+                    : json_encode($result->value, JSON_UNESCAPED_UNICODE);
+                echo sprintf("Result: %s (passed=%s, %.3f µs)\n", (string) $rendered, $result->passed ? 'true' : 'false', $result->durationMicros);
+            }
+        })(),
+
+        'trace' => (static function () use ($cli, $engine): void {
+            $expr = $cli['args'][0] ?? throw new InvalidArgumentException('Missing expression argument.');
+            $compiled = $engine->validate($expr);
+            $result = $compiled->evaluateWithTrace($cli['context']);
+            echo sprintf("Expression: %s\n", $expr);
+            echo sprintf("Outcome: %s (%.3f µs)\n\n", $result->passed ? 'PASS' : 'FAIL', $result->durationMicros);
+            echo $result->formatTrace() . "\n";
+        })(),
+
+        'check' => (static function () use ($cli, $engine): void {
+            $expr = $cli['args'][0] ?? throw new InvalidArgumentException('Missing expression argument.');
+            $compiled = $engine->validate($expr);
+            if ($cli['json']) {
+                echo json_encode([
+                    'valid' => true,
+                    'nodeCount' => $compiled->nodeCount,
+                    'astDepth' => $compiled->astDepth,
+                    'variables' => $compiled->variables,
+                    'functions' => $compiled->functions,
+                ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n";
+            } else {
+                echo "Syntax OK\n";
+                echo sprintf("  AST Nodes : %d\n", $compiled->nodeCount);
+                echo sprintf("  AST Depth : %d\n", $compiled->astDepth);
+                echo sprintf("  Variables : %s\n", $compiled->variables === [] ? '(none)' : implode(', ', $compiled->variables));
+                echo sprintf("  Functions : %s\n", $compiled->functions === [] ? '(none)' : implode(', ', $compiled->functions));
+            }
+        })(),
+
+        'vars' => (static function () use ($cli, $engine): void {
+            $expr = $cli['args'][0] ?? throw new InvalidArgumentException('Missing expression argument.');
+            $vars = $engine->compile($expr)->variables;
+            if ($cli['json']) {
+                echo json_encode($vars, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n";
+            } else {
+                foreach ($vars as $v) {
+                    echo $v . "\n";
+                }
+            }
+        })(),
+
+        'mermaid' => (static function () use ($cli, $engine): void {
+            $expr = $cli['args'][0] ?? throw new InvalidArgumentException('Missing expression argument.');
+            $compiled = $engine->validate($expr);
+            $result = $cli['hasContext'] ? $compiled->evaluateWithTrace($cli['context']) : null;
+            echo $compiled->toMermaid($result);
+        })(),
+
+        'dot' => (static function () use ($cli, $engine): void {
+            $expr = $cli['args'][0] ?? throw new InvalidArgumentException('Missing expression argument.');
+            $compiled = $engine->validate($expr);
+            echo $compiled->toDot();
+        })(),
+
+        'run' => (static function () use ($cli, $engine): void {
+            $file = $cli['args'][0] ?? throw new InvalidArgumentException('Missing JSON policy file path.');
+            if (!is_file($file)) {
+                throw new RuntimeException(sprintf("Policy file not found: %s", $file));
+            }
+            $jsonStr = file_get_contents($file);
+            if ($jsonStr === false) {
+                throw new RuntimeException(sprintf("Unable to read policy file: %s", $file));
+            }
+            $ruleSet = RuleSet::fromJson($jsonStr, $engine);
+            $decision = $ruleSet->evaluate($cli['context'], $cli['trace']);
+
+            if ($cli['json']) {
+                echo json_encode([
+                    'allowed' => $decision->allowed,
+                    'matched' => $decision->matched,
+                    'strategy' => $decision->strategy->value,
+                    'winningRule' => $decision->winningRule?->id,
+                    'winningEffect' => $decision->winningRule?->effect,
+                    'matchedRules' => array_map(static fn($r) => $r->id, $decision->matchedRules),
+                    'durationMicros' => $decision->durationMicros,
+                ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n";
+            } else {
+                echo sprintf("Verdict  : %s (matched=%s, strategy=%s)\n", $decision->allowed ? 'ALLOW' : 'DENY', $decision->matched ? 'true' : 'false', $decision->strategy->value);
+                echo sprintf("Winner   : %s\n", $decision->winningRule?->id ?? '(none)');
+                echo sprintf("Duration : %.3f µs\n", $decision->durationMicros);
+                if ($cli['trace']) {
+                    foreach ($decision->results as $ruleId => $res) {
+                        echo sprintf("\n--- Rule [%s] (%s) ---\n%s\n", $ruleId, $res->passed ? 'MATCH' : 'NO_MATCH', $res->formatTrace());
+                    }
+                }
+            }
+        })(),
+
+        default => throw new InvalidArgumentException(sprintf("Unknown command '%s'. Run with --help.", $cmd)),
+    };
+} catch (RuleWireException|Throwable $e) {
+    fwrite(STDERR, 'Error: ' . $e->getMessage() . "\n");
+    exit(1);
+}

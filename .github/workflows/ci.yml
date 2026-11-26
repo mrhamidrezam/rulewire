@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  tests:
+    name: PHP ${{ matrix.php }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+        php: [ '8.4', '8.5' ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Run unit test suite
+        run: php tests/run.php
+
+      - name: Smoke test CLI commands
+        run: |
+          php bin/rulewire --version
+          php bin/rulewire check "actor.role == 'admin' && !actor.suspended"
+          php bin/rulewire eval "order.total >= 500_000 && tier in ['gold', 'platinum']" --context='{"order":{"total":750000},"tier":"gold"}'
+          php bin/rulewire run examples/policy.json --context='{"actor":{"id":7,"role":"editor","suspended":false},"resource":{"owner_id":7,"locked":false}}'
+          php bin/rulewire mermaid "plan == 'pro' && seats > 5"

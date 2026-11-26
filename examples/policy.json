@@ -1,0 +1,28 @@
+{
+    "strategy": "first",
+    "rules": [
+        {
+            "id": "deny-suspended-accounts",
+            "priority": 100,
+            "effect": "deny",
+            "description": "Hard block suspended actors regardless of roles.",
+            "expression": "actor?.suspended == true"
+        },
+        {
+            "id": "allow-admins",
+            "priority": 80,
+            "effect": "allow",
+            "description": "Platform administrators have full access.",
+            "expression": "actor?.role == 'admin' || intersects(actor?.roles ?? [], ['superadmin', 'security_admin'])",
+            "metadata": { "tier": "privileged" }
+        },
+        {
+            "id": "allow-owner-when-unlocked",
+            "priority": 50,
+            "effect": "allow",
+            "description": "Resource owners may modify unlocked resources.",
+            "expression": "actor?.id != null && actor?.id === resource?.owner_id && !(resource?.locked ?? false)",
+            "metadata": { "tier": "owner" }
+        }
+    ]
+}

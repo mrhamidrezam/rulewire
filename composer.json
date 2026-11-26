@@ -1,0 +1,38 @@
+{
+    "name": "mrhamidrezam/rulewire",
+    "description": "Zero-dependency sandboxed expression language compiler, AST explainability engine, priority RuleSet evaluator, and visual flowchart exporter for PHP 8.4+",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "rule-engine",
+        "expression-language",
+        "ast",
+        "policy",
+        "abac",
+        "feature-flags",
+        "zero-dependency",
+        "php84"
+    ],
+    "homepage": "https://github.com/mrhamidrezam/rulewire",
+    "authors": [
+        {
+            "name": "Hamidreza Moghaddam Kohi",
+            "email": "h4midrezam@gmail.com",
+            "homepage": "https://hamidrezamoghaddam.ir"
+        }
+    ],
+    "require": {
+        "php": "^8.4"
+    },
+    "autoload": {
+        "psr-4": {
+            "RuleWire\\": "src/"
+        }
+    },
+    "bin": [
+        "bin/rulewire"
+    ],
+    "scripts": {
+        "test": "php tests/run.php"
+    }
+}
